@@ -1,70 +1,85 @@
-#imports
-import numpy as np
+# Real-Time Automatic Gesture Recognition (No keypress required)
 import cv2
+import numpy as np
 import os
-import pickle
-import imagePreprocessingUtils as ipu
+from isl_engine import ISLEngine, LABELS
 
+START = (300, 75)
+END = (600, 400)
+IMG_SIZE = 128
 
-CAPTURE_FLAG = False
+def recognise():
+    engine = ISLEngine()
+    
+    # Try default camera index 0, fallback to 1
+    camera = cv2.VideoCapture(0)
+    if not camera.isOpened():
+        camera = cv2.VideoCapture(1)
+        
+    if not camera.isOpened():
+        print("Error: Could not open webcam.")
+        return
 
-class_labels = ipu.get_labels()
-                
+    print("=" * 60)
+    print("Indian Sign Language - Automatic Real-Time Recognition")
+    print("Automatic detection is ACTIVE (no keys needed to take photo).")
+    print("Place your hand gesture inside the green ROI rectangle.")
+    print("Press ESC key to exit.")
+    print("=" * 60)
 
-def recognise(cluster_model, classify_model):
-    global CAPTURE_FLAG
-    gestures = ipu.get_all_gestures()
-    cv2.imwrite("all_gestures.jpg", gestures)
-    camera = cv2.VideoCapture(1)
-    print('Now camera window will be open, then \n1) Place your hand gesture in ROI (rectangle) \n2) Press esc key to exit.')
-    count = 0
-    while(True):
-        (t,frame) = camera.read()
-        frame = cv2.flip(frame,1)
-        cv2.rectangle(frame,ipu.START, ipu.END,(0,255,0),2 )
-        cv2.imshow("All_gestures", gestures)
-        pressedKey = cv2.waitKey(1)
-        if pressedKey == 27:
+    # Optional gesture reference tile guide
+    gestures_img = None
+    if os.path.exists("all_gestures.jpg"):
+        gestures_img = cv2.imread("all_gestures.jpg")
+        cv2.imshow("ISL Gesture Guide", gestures_img)
+
+    while True:
+        ret, frame = camera.read()
+        if not ret:
             break
-        elif pressedKey == ord('p'):
-            if(CAPTURE_FLAG):
-                CAPTURE_FLAG = False
-            else:
-                CAPTURE_FLAG = True
-        if(CAPTURE_FLAG):
-            # Region of Interest
-            roi = frame[ ipu.START[1]+5:ipu.END[1], ipu.START[0]+5:ipu.END[0]]
-            if roi is not None:
-                roi = cv2.resize(roi, (ipu.IMG_SIZE,ipu.IMG_SIZE))
-                img = ipu.get_canny_edge(roi)[0]
-                cv2.imshow("Edges ",img)
-                print(img)
-                sift_disc = ipu.get_SIFT_descriptors(img)
-            print(type(sift_disc))
-            if sift_disc is not None:
-                visual_words = cluster_model.predict(sift_disc)
-                print('visual words collected.')
-                bovw_histogram = np.array(np.bincount(visual_words, minlength=ipu.N_CLASSES * ipu.CLUSTER_FACTOR))
-                pred = classify_model.predict([bovw_histogram])
-                label = class_labels[pred[0]]
-                rectangle_bgr = (0, 0, 0)
-                (text_width, text_height) = cv2.getTextSize('Predicted text:      ', 1, fontScale=1.5, thickness=2)[0]
-                # set the text start position
-                text_offset_x = 50
-                text_offset_y = 20
-                # make the coords of the box with a small padding of two pixels
-                box_coords = ((text_offset_x, text_offset_y), (text_offset_x + text_width + 40, text_offset_y + text_height +50))
-                cv2.rectangle(frame, box_coords[0], box_coords[1], rectangle_bgr, cv2.FILLED)
-                frame = cv2.putText(frame, 'Predicted text: ', (50,70), cv2.FONT_HERSHEY_SIMPLEX,1, (255,255,255), 2, cv2.LINE_AA)
-                frame = cv2.putText(frame, label, (300,80), cv2.FONT_HERSHEY_SIMPLEX, 2, (255,255,255), 2, cv2.LINE_AA)
-       
-        cv2.imshow("Video",frame)
+
+        frame = cv2.flip(frame, 1)
+        
+        # Draw ROI Rectangle
+        cv2.rectangle(frame, START, END, (0, 255, 0), 2)
+        cv2.putText(frame, "ROI: Hand Gesture Here", (START[0], START[1] - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+
+        # Automatic Region of Interest extraction
+        roi = frame[START[1] + 5:END[1], START[0] + 5:END[0]]
+        
+        if roi is not None and roi.size > 0:
+            roi_resized = cv2.resize(roi, (IMG_SIZE, IMG_SIZE))
+            
+            # Predict automatically
+            try:
+                res = engine.predict(roi_resized)
+                pred_label = res["prediction"]
+                conf_pct = res["confidence"] * 100.0
+
+                # Draw overlay HUD
+                cv2.rectangle(frame, (40, 20), (450, 95), (0, 0, 0), cv2.FILLED)
+                cv2.rectangle(frame, (40, 20), (450, 95), (0, 255, 0), 2)
+                cv2.putText(frame, f"Sign: {pred_label}", (60, 60),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 255, 255), 3, cv2.LINE_AA)
+                cv2.putText(frame, f"Conf: {conf_pct:.1f}%", (240, 60),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
+                cv2.putText(frame, "[AUTO-DETECTING]", (60, 85),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1, cv2.LINE_AA)
+                
+                # Show edge preview
+                cv2.imshow("Canny Edges", res["stages"]["canny"])
+            except Exception as e:
+                pass
+
+        cv2.imshow("Indian Sign Language - Live Detection", frame)
+        
+        key = cv2.waitKey(1)
+        if key == 27: # ESC
+            break
+
     camera.release()
     cv2.destroyAllWindows()
-  
-    
-clustering_model = pickle.load(open('mini_kmeans_model.sav', 'rb'))    
-classification_model = pickle.load(open('svm_model.sav', 'rb'))
-recognise(clustering_model,classification_model)
 
-
+if __name__ == "__main__":
+    recognise()
