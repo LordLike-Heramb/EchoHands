@@ -164,6 +164,112 @@ section[data-testid="stSidebar"] .block-container { padding-top: 1.5rem; }
 }
 .stButton > button:hover { border-color: var(--accent); color: #fff; }
 div[role="radiogroup"] label { font-weight: 500; }
+
+/* Word Builder Styles */
+.wb-container {
+    background: linear-gradient(135deg, #101c36 0%, #0d162b 100%);
+    border: 1px solid rgba(59, 130, 246, 0.4);
+    border-radius: 14px;
+    padding: 22px 24px;
+    margin: 18px 0 24px 0;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.wb-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 14px;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+.wb-title {
+    font-size: 1.15rem;
+    font-weight: 700;
+    color: #f1f5f9;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.wb-chips {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+.wb-chip {
+    font-size: 0.74rem;
+    font-weight: 600;
+    padding: 4px 12px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border);
+    color: var(--muted);
+}
+.wb-chip b {
+    color: #60a5fa;
+    font-weight: 700;
+}
+.wb-display {
+    background: #070d18;
+    border: 1px solid #1e293b;
+    border-radius: 12px;
+    padding: 16px 20px;
+    min-height: 70px;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+}
+.wb-letter-tile {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 42px;
+    height: 46px;
+    padding: 0 12px;
+    background: linear-gradient(180deg, #1e3a8a 0%, #172554 100%);
+    border: 1px solid #3b82f6;
+    border-radius: 8px;
+    font-size: 1.45rem;
+    font-weight: 800;
+    color: #93c5fd;
+    box-shadow: 0 2px 10px rgba(59, 130, 246, 0.35);
+    letter-spacing: 0.02em;
+    animation: popIn 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+.wb-space-tile {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 46px;
+    background: rgba(255, 255, 255, 0.04);
+    border-bottom: 2px dashed #3b82f6;
+    margin: 0 3px;
+    border-radius: 4px;
+}
+.wb-cursor {
+    display: inline-block;
+    width: 3px;
+    height: 32px;
+    background: #3b82f6;
+    margin-left: 4px;
+    animation: wb-blink 1s infinite;
+}
+@keyframes wb-blink {
+    0%, 50% { opacity: 1; }
+    51%, 100% { opacity: 0; }
+}
+@keyframes popIn {
+    0% { transform: scale(0.6); opacity: 0; }
+    100% { transform: scale(1); opacity: 1; }
+}
+.wb-empty-msg {
+    color: #64748b;
+    font-size: 0.92rem;
+    font-style: italic;
+}
 </style>
 """,
     unsafe_allow_html=True,
@@ -205,6 +311,282 @@ def log_prediction(source: str, label: str, confidence: float, keypoints: int):
 
 
 # ------------------------------------------------------------------
+# Sign-to-Text Word Builder & Speech Synthesis
+# ------------------------------------------------------------------
+def generate_speech_audio(text: str, spell_out: bool = False):
+    """Generate audio WAV bytes for the given text using pyttsx3."""
+    import tempfile
+    try:
+        import pyttsx3
+        tts = pyttsx3.init()
+        tts.setProperty("rate", 125 if spell_out else 160)
+        clean = text.strip()
+        if not clean:
+            return None
+        if spell_out:
+            speech_str = ", ".join(list(clean.replace(" ", "")))
+        else:
+            speech_str = clean
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+            tmp_path = tf.name
+        tts.save_to_file(speech_str, tmp_path)
+        tts.runAndWait()
+
+        with open(tmp_path, "rb") as f:
+            audio_bytes = f.read()
+        try:
+            os.remove(tmp_path)
+        except Exception:
+            pass
+        return audio_bytes
+    except Exception as e:
+        print(f"TTS Error: {e}")
+        return None
+
+
+# Initialize session state for Word Builder
+if "formed_text" not in st.session_state:
+    st.session_state["formed_text"] = ""
+if "formed_text_input_studio" not in st.session_state:
+    st.session_state["formed_text_input_studio"] = ""
+if "formed_text_input_batch" not in st.session_state:
+    st.session_state["formed_text_input_batch"] = ""
+if "auto_append" not in st.session_state:
+    st.session_state["auto_append"] = True
+if "last_added_sign" not in st.session_state:
+    st.session_state["last_added_sign"] = ""
+if "tts_audio" not in st.session_state:
+    st.session_state["tts_audio"] = None
+if "tts_msg" not in st.session_state:
+    st.session_state["tts_msg"] = ""
+if "tts_js_text" not in st.session_state:
+    st.session_state["tts_js_text"] = None
+
+
+def sync_formed_text(new_val: str, last_char: str = ""):
+    """Synchronize the master formed text across all input widgets."""
+    st.session_state["formed_text"] = new_val
+    st.session_state["formed_text_input_studio"] = new_val
+    st.session_state["formed_text_input_batch"] = new_val
+    if last_char:
+        st.session_state["last_added_sign"] = last_char
+
+
+def append_to_formed_text(chars: str):
+    """Append one or more characters to the formed text."""
+    if not chars:
+        return
+    cur = st.session_state.get("formed_text", "")
+    sync_formed_text(cur + str(chars), last_char=str(chars))
+
+
+def clear_formed_text():
+    """Clear out the text box so new recognitions can start fresh."""
+    sync_formed_text("", last_char="")
+    st.session_state["tts_audio"] = None
+    st.session_state["tts_msg"] = ""
+    st.session_state["tts_js_text"] = None
+    st.session_state["tts_active_tab"] = None
+
+
+def backspace_formed_text():
+    """Remove the last character from the formed text."""
+    cur = st.session_state.get("formed_text", "")
+    if cur:
+        sync_formed_text(cur[:-1], last_char="⌫")
+
+
+def add_space_formed_text():
+    """Add a space character to separate words."""
+    cur = st.session_state.get("formed_text", "")
+    sync_formed_text(cur + " ", last_char="␣")
+
+
+def trigger_speech(spell_out: bool = False, context: str = "studio"):
+    """Generate audio and trigger speech readout in the active tab context."""
+    st.session_state["tts_active_tab"] = context
+    text = st.session_state.get("formed_text", "").strip()
+    if not text:
+        st.session_state["tts_msg"] = "The text box is empty! Recognize or type letters first."
+        st.session_state["tts_audio"] = None
+        st.session_state["tts_js_text"] = None
+        return
+
+    audio = generate_speech_audio(text, spell_out=spell_out)
+    st.session_state["tts_audio"] = audio
+    mode_lbl = "Letter-by-letter" if spell_out else "Word"
+    st.session_state["tts_msg"] = f'Reading loud ({mode_lbl}): "{text}"'
+    st.session_state["tts_js_text"] = ", ".join(list(text.replace(" ", ""))) if spell_out else text
+
+
+def render_word_builder(tab_context="studio", current_pred=None):
+    """Render the Sign-to-Text Word Builder panel with live tiles, text box, TTS and controls."""
+    text = st.session_state.get("formed_text", "")
+    last_added = st.session_state.get("last_added_sign", "")
+    char_count = len(text)
+    word_count = len(text.strip().split()) if text.strip() else 0
+
+    st.markdown(
+        f"""
+        <div class="wb-container">
+            <div class="wb-header">
+                <div class="wb-title">
+                    <span>🔤 Sign-to-Text Word Builder</span>
+                    <span class="tag">Live Typing</span>
+                </div>
+                <div class="wb-chips">
+                    <div class="wb-chip">Letters: <b>{char_count}</b></div>
+                    <div class="wb-chip">Words: <b>{word_count}</b></div>
+                    {f'<div class="wb-chip">Last: <b>{last_added}</b></div>' if last_added else ''}
+                </div>
+            </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # Build letter tiles HTML
+    if text:
+        tiles_html = ""
+        for ch in text:
+            if ch == " ":
+                tiles_html += '<span class="wb-space-tile" title="Space"></span>'
+            else:
+                tiles_html += f'<span class="wb-letter-tile">{ch}</span>'
+        tiles_html += '<span class="wb-cursor"></span>'
+    else:
+        tiles_html = '<div class="wb-empty-msg">No signs typed yet. Capture a photo, upload an image, or run batch analysis to start typing...</div><span class="wb-cursor"></span>'
+
+    st.markdown(
+        f'<div class="wb-display">{tiles_html}</div></div>',
+        unsafe_allow_html=True,
+    )
+
+    # Auto-append toggle
+    c_top1, c_top2 = st.columns([2, 1])
+    with c_top1:
+        auto_toggle = st.checkbox(
+            "Auto-append recognized signs to text box (e.g. A ➔ AB ➔ ABC)",
+            value=st.session_state.get("auto_append", True),
+            key=f"chk_auto_append_{tab_context}",
+        )
+        st.session_state["auto_append"] = auto_toggle
+    with c_top2:
+        if last_added:
+            st.caption(f"Last action: **{last_added}**")
+
+    # Editable Text Input Box
+    widget_key = f"formed_text_input_{tab_context}"
+    if widget_key not in st.session_state or st.session_state[widget_key] != text:
+        st.session_state[widget_key] = text
+
+    def _on_input_change():
+        sync_formed_text(st.session_state[widget_key])
+
+    st.text_input(
+        "Formed Text Box (Editable)",
+        key=widget_key,
+        on_change=_on_input_change,
+        placeholder="Recognized signs will appear here (e.g. 'ABC')...",
+        help="Letters appear here automatically as they are recognized. You can also edit directly or paste words.",
+    )
+
+    # Action Buttons Bar
+    btn_cols = st.columns([1.5, 1.5, 1.4, 1.1, 1.1, 1.2], gap="small")
+    with btn_cols[0]:
+        st.button(
+            "🔊 Read Out Loud",
+            key=f"btn_speak_{tab_context}",
+            on_click=trigger_speech,
+            args=(False, tab_context),
+            help="Read out the formed word or sentence loud via Speech Synthesis.",
+        )
+    with btn_cols[1]:
+        st.button(
+            "🔤 Spell Letters",
+            key=f"btn_spell_{tab_context}",
+            on_click=trigger_speech,
+            args=(True, tab_context),
+            help="Read each letter individually (e.g. A - B - C).",
+        )
+    with btn_cols[2]:
+        if current_pred:
+            st.button(
+                f"➕ Add '{current_pred}'",
+                key=f"btn_add_pred_{tab_context}",
+                on_click=append_to_formed_text,
+                args=(current_pred,),
+                help=f"Manually append the recognized sign '{current_pred}' to the text box.",
+            )
+        else:
+            st.button(
+                "➕ Add Space",
+                key=f"btn_space_alt_{tab_context}",
+                on_click=add_space_formed_text,
+                help="Add a space between words.",
+            )
+    with btn_cols[3]:
+        st.button(
+            "␣ Space",
+            key=f"btn_space_{tab_context}",
+            on_click=add_space_formed_text,
+            help="Insert space between words.",
+        )
+    with btn_cols[4]:
+        st.button(
+            "⌫ Backspace",
+            key=f"btn_back_{tab_context}",
+            on_click=backspace_formed_text,
+            help="Delete the last character.",
+        )
+    with btn_cols[5]:
+        st.button(
+            "🗑️ Clear Box",
+            key=f"btn_clear_{tab_context}",
+            on_click=clear_formed_text,
+            help="Clear out the entire text box so the next recognition starts fresh.",
+        )
+
+    # Audio playback display (only in the active context to prevent duplicate element error)
+    if (
+        st.session_state.get("tts_audio") is not None
+        and st.session_state.get("tts_active_tab") == tab_context
+    ):
+        st.write("")
+        col_audio, col_audio_info = st.columns([2, 1])
+        with col_audio:
+            st.audio(st.session_state["tts_audio"], format="audio/wav", autoplay=True)
+        with col_audio_info:
+            if st.session_state.get("tts_msg"):
+                st.caption(f"🔊 {st.session_state['tts_msg']}")
+
+    # Web Speech API in browser
+    if (
+        st.session_state.get("tts_js_text")
+        and st.session_state.get("tts_active_tab") == tab_context
+    ):
+        js_utter = json.dumps(st.session_state["tts_js_text"])
+        st.components.v1.html(
+            f"""
+            <script>
+            try {{
+                if ('speechSynthesis' in window) {{
+                    window.speechSynthesis.cancel();
+                    const u = new SpeechSynthesisUtterance({js_utter});
+                    u.rate = 0.95;
+                    window.speechSynthesis.speak(u);
+                }}
+            }} catch(err) {{
+                console.log('Web Speech error:', err);
+            }}
+            </script>
+            """,
+            height=0,
+        )
+        st.session_state["tts_js_text"] = None
+
+
+# ------------------------------------------------------------------
 # Sidebar
 # ------------------------------------------------------------------
 with st.sidebar:
@@ -217,6 +599,29 @@ with st.sidebar:
                 <div class="brand-sub">Gesture Recognition Platform</div>
             </div>
         </div>
+        <div class="side-title">Live Word Buffer</div>
+        """,
+        unsafe_allow_html=True,
+    )
+    sw = st.session_state.get("formed_text", "")
+    if sw:
+        st.markdown(
+            f'<div class="meta-chip" style="display:block; text-align:center; font-size:1.15rem; font-weight:800; color:#60a5fa; margin-bottom:8px; letter-spacing:0.05em;">{sw}</div>',
+            unsafe_allow_html=True,
+        )
+        sc1, sc2 = st.columns(2)
+        with sc1:
+            st.button("🔊 Speak", key="side_speak", on_click=trigger_speech, args=(False, "sidebar"))
+        with sc2:
+            st.button("🗑️ Clear", key="side_clear", on_click=clear_formed_text)
+    else:
+        st.markdown('<div style="font-size:0.82rem; color:#8a97b1; padding:4px 0 8px 0;">No signs typed yet.</div>', unsafe_allow_html=True)
+
+    if st.session_state.get("tts_audio") is not None and st.session_state.get("tts_active_tab") == "sidebar":
+        st.audio(st.session_state["tts_audio"], format="audio/wav", autoplay=True)
+
+    st.markdown(
+        """
         <div class="side-title">Platform</div>
         <div class="side-item"><span>Status</span><span style="color:#4ade80;">Operational</span></div>
         <div class="side-item"><span>Engine</span><span>Classical CV</span></div>
@@ -390,6 +795,9 @@ with tab_live:
                 if st.session_state.get("last_sig") != sig:
                     st.session_state["last_sig"] = sig
                     log_prediction(input_mode, res["prediction"], res["confidence"], res["num_keypoints"])
+                    if st.session_state.get("auto_append", True):
+                        append_to_formed_text(res["prediction"])
+                        st.toast(f"Typed sign '{res['prediction']}' into Word Builder!", icon="✍️")
 
             pred_char = res["prediction"]
             pred_name = res["prediction_name"]
@@ -447,6 +855,10 @@ with tab_live:
                 """,
                 unsafe_allow_html=True,
             )
+
+    # Sign-to-Text Word Builder (Typed box, Audio TTS, and Controls)
+    current_prediction = res["prediction"] if (input_image_bgr is not None and "res" in locals()) else None
+    render_word_builder(tab_context="studio", current_pred=current_prediction)
 
     # Pipeline inspection (full width)
     if input_image_bgr is not None:
@@ -747,6 +1159,16 @@ with tab_batch:
             progress.progress((i + 1) / len(batch_files), text=f"Processed {i + 1} of {len(batch_files)}")
         progress.empty()
         st.session_state["batch_results"] = pd.DataFrame(rows)
+
+        # Batch sequence typing into Word Builder
+        batch_seq = "".join([r["Prediction"] for r in rows if r["Prediction"] != "Error"])
+        if batch_seq:
+            if st.session_state.get("auto_append", True):
+                append_to_formed_text(batch_seq)
+                st.toast(f"Batch typed sequence '{batch_seq}' into Word Builder!", icon="✍️")
+
+    # Sign-to-Text Word Builder in Batch tab
+    render_word_builder(tab_context="batch")
 
     batch_df = st.session_state.get("batch_results")
     if batch_df is not None and len(batch_df) > 0:
